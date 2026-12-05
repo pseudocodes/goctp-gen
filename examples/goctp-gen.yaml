@@ -1,0 +1,10 @@
+schema: 1
+project:
+  mode: embedded
+  parentModule: example.com/trading
+  packageDir: internal/goctp
+output: ../out/internal/goctp
+sdk:
+  source: ../../go2ctp/ctp/lib
+  encoding: auto
+profile: go2ctp

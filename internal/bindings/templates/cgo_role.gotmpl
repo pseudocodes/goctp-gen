@@ -1,0 +1,89 @@
+package {{.Backend}}
+
+/*
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+void* {{.Prefix}}create(uintptr_t, const char*, {{range .Factory}}{{.C}}, {{end}}char**);
+void {{.Prefix}}release(void*);
+const char* {{.Prefix}}version(void*);
+{{.Prototypes}}
+*/
+import "C"
+
+import (
+    "fmt"
+    "os"
+    "path/filepath"
+    "runtime/cgo"
+    "strings"
+    "sync"
+    "unsafe"
+    "{{.Import}}/thost"
+)
+
+{{if eq .Kind "Md"}}
+func instrumentList(instruments []string)(**C.char,func()){
+    if int64(len(instruments))>1<<31-1{panic("too many CTP instruments")}
+    for _,id:=range instruments{if strings.IndexByte(id,0)>=0{panic("NUL in CTP instrument")}}
+    if len(instruments)==0{return nil,func(){}}
+    items:=make([]*C.char,len(instruments))
+    for i,id:=range instruments{items[i]=C.CString(id)}
+    return &items[0],func(){for _,p:=range items{C.free(unsafe.Pointer(p))}}
+}
+{{end}}
+type {{.Kind}}Api struct {
+    native unsafe.Pointer
+    handle cgo.Handle
+    once sync.Once
+    mu sync.RWMutex
+    spi thost.{{.Kind}}Spi
+    flowPath, version string
+    {{template "factoryFields" .}}
+    {{if .Dynamic}}library string{{end}}
+
+}
+var _ thost.{{.Kind}}Api = (*{{.Kind}}Api)(nil)
+
+type {{.Kind}}Option func(*{{.Kind}}Api)
+{{template "factoryOptions" .}}
+{{if .Dynamic}}func {{.Kind}}DynamicLibPath(path string) {{.Kind}}Option {return func(a *{{.Kind}}Api){a.library=path}}{{end}}
+{{if eq .Kind "Trader"}}
+func TraderSystemInfo(_ []byte, _ int) TraderOption {return func(*TraderApi){}}
+{{end}}
+
+func Create{{.Kind}}Api(options ...{{.Kind}}Option) thost.{{.Kind}}Api {
+    {{template "factoryInit" .}}
+    var path *C.char
+    {{if .Dynamic}}
+    if a.library=="" || strings.IndexByte(a.library,0)>=0 {panic("{{.Backend}}: valid {{.Kind}}DynamicLibPath is required")}
+    absolute,err:=filepath.Abs(a.library);if err!=nil{panic(err)}
+    path=C.CString(absolute);defer C.free(unsafe.Pointer(path))
+    {{end}}
+    if strings.IndexByte(a.flowPath,0)>=0 {panic("{{.Backend}}: NUL in flow path")}
+    if a.flowPath!="" {if err:=os.MkdirAll(filepath.Dir(a.flowPath),os.ModePerm);err!=nil{panic(err)}}
+    {{range .Factory}}{{if .String}}
+    var c{{.Option}} *C.char
+    {{if .NullDefault}}if a.set{{.Option}} { {{end}}
+    c{{.Option}}=C.CString(a.{{.Field}});defer C.free(unsafe.Pointer(c{{.Option}}))
+    {{if .NullDefault}} } {{end}}{{end}}{{end}}
+    a.handle=cgo.NewHandle(a)
+    var reason *C.char
+    a.native=C.{{.Prefix}}create(C.uintptr_t(a.handle),path,{{range .Factory}}{{if .String}}c{{.Option}}{{else}}C.{{.C}}(a.{{.Field}}){{end}},{{end}}&reason)
+    if a.native==nil{
+        a.handle.Delete()
+        message:=C.GoString(reason);C.free(unsafe.Pointer(reason))
+        panic(fmt.Errorf("{{.Backend}}: create {{.Kind}} API{{if .Dynamic}} %q{{end}}: %s",{{if .Dynamic}}a.library,{{end}}message))
+    }
+    a.version=C.GoString(C.{{.Prefix}}version(a.native))
+    return a
+}
+func(a *{{.Kind}}Api)GetApiVersion()string{return a.version}
+func(a *{{.Kind}}Api)RegisterSpi(s thost.{{.Kind}}Spi){a.mu.Lock();a.spi=s;a.mu.Unlock()}
+func(a *{{.Kind}}Api)receiver() thost.{{.Kind}}Spi{a.mu.RLock();defer a.mu.RUnlock();return a.spi}
+// Release on the owner goroutine after other API calls finish. The SDK joins its callback threads.
+func(a *{{.Kind}}Api)Release(){a.once.Do(func(){a.RegisterSpi(nil);C.{{.Prefix}}release(a.native);a.handle.Delete();a.native=nil})}
+
+{{.GoCalls}}
+{{.GoCallbacks}}
+{{.Base}}

@@ -1,0 +1,75 @@
+#include "ThostFtdc{{.Kind}}Api.h"
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <list>
+#include <memory>
+#include <string>
+{{if .Dynamic}}#include <dlfcn.h>{{end}}
+
+{{.CallbackDecls}}
+
+namespace {
+using Api = CThostFtdc{{.Kind}}Api;
+struct Bridge final : public CThostFtdc{{.Kind}}Spi {
+    explicit Bridge(uintptr_t h) : handle(h) {}
+    uintptr_t handle;
+    Api* api = nullptr;
+    const char* version = nullptr;
+    std::list<std::string> addresses;
+    const char* keepString(const char* value) {
+        if (!value) return nullptr;
+        addresses.emplace_back(value);
+        return addresses.back().c_str();
+    }
+    {{if .Fens}}CThostFtdcFensUserInfoField fens{};{{end}}
+    {{if .Dynamic}}void* library = nullptr;{{end}}
+
+    ~Bridge() {
+        if (api) {
+            api->RegisterSpi(nullptr);
+            api->Release();
+        }
+        {{if .Dynamic}}if (library) dlclose(library);{{end}}
+    }
+    {{.Overrides}}
+};
+}
+
+extern "C" void* {{.Prefix}}create(uintptr_t handle, const char* path, {{range .Factory}}{{.C}} {{.Field}}, {{end}}char** error) {
+    try {
+        std::unique_ptr<Bridge> bridge(new Bridge(handle));
+        {{if .Dynamic}}
+        bridge->library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (!bridge->library) { *error = strdup(dlerror()); return nullptr; }
+        auto version = reinterpret_cast<decltype(&Api::GetApiVersion)>(dlsym(bridge->library, "{{.VersionSymbol}}"));
+        if (!version) { *error = strdup("missing {{.VersionSymbol}}"); return nullptr; }
+        auto create = reinterpret_cast<decltype(&Api::{{.FactoryName}})>(dlsym(bridge->library, "{{.FactorySymbol}}"));
+        if (!create) { *error = strdup("missing {{.FactorySymbol}}"); return nullptr; }
+        {{else}}
+        auto version = &Api::GetApiVersion;
+        auto create = &Api::{{.FactoryName}};
+        {{end}}
+        bridge->version = version();
+        std::string release(bridge->version ? bridge->version : "");
+        if (!release.empty() && release[0] == 'v') release.erase(0, 1);
+        if (release.substr(0, release.find('_')) != "{{.Version}}") {
+            *error = strdup(("expected CTP {{.Version}}, got " + release).c_str());
+            return nullptr;
+        }
+        bridge->api = create({{range $i,$p:=.Factory}}{{if $i}}, {{end}}{{if .String}}bridge->keepString({{.Field}}){{else}}{{.Field}}{{end}}{{end}});
+        if (!bridge->api) { *error = strdup("SDK factory returned null"); return nullptr; }
+        bridge->api->RegisterSpi(bridge.get());
+        return bridge.release();
+    } catch (const std::exception& e) {
+        *error = strdup(e.what());
+    } catch (...) {
+        *error = strdup("SDK initialization failed");
+    }
+    return nullptr;
+}
+
+extern "C" void {{.Prefix}}release(void* self) { delete static_cast<Bridge*>(self); }
+extern "C" const char* {{.Prefix}}version(void* self) { return static_cast<Bridge*>(self)->version; }
+{{.Calls}}

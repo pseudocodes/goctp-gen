@@ -1,0 +1,24 @@
+{{define "factoryFields"}}{{range .Factory}}
+    {{if not .Flow}}{{.Field}} {{.GoType}}{{end}}
+    {{if or .Required .NullDefault}}set{{.Option}} bool{{end}}
+{{end}}{{end}}
+
+{{define "factoryOptions"}}{{range .Factory}}
+func {{.Option}}(value {{.GoType}}) {{$.Kind}}Option {
+    return func(a *{{$.Kind}}Api){
+        a.{{.Field}}=value
+        {{if or .Required .NullDefault}}a.set{{.Option}}=true{{end}}
+    }
+}
+{{end}}{{end}}
+
+{{define "factoryInit"}}
+    a:=new({{.Kind}}Api)
+    {{range .Factory}}{{if .Default}}a.{{.Field}}={{.Default}}{{end}}
+    {{end}}
+    for _,opt:=range options {opt(a)}
+    {{range .Factory}}
+        {{if .Required}}if !a.set{{.Option}}{panic("missing required option {{.Option}}")}{{end}}
+        {{if .String}}if strings.IndexByte(a.{{.Field}},0)>=0{panic("NUL in {{.Option}}")}{{end}}
+    {{end}}
+{{end}}

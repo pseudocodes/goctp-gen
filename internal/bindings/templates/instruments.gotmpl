@@ -1,0 +1,25 @@
+package ctp_purego
+import ("math";"strings";"runtime")
+type instrumentMethod func(*mdObject, **byte, int32) int32
+
+func (a *MdApi) instruments(call instrumentMethod, ids []string) int {
+	if len(ids) == 0 {
+		return int(call(a.obj, nil, 0))
+	}
+	if len(ids) > math.MaxInt32 {
+		panic("too many CTP instruments")
+	}
+	ptrs := make([]*byte, len(ids))
+	for i, id := range ids {
+		if strings.IndexByte(id, 0) >= 0 {
+			panic("NUL in CTP instrument ID")
+		}
+		buf := make([]byte, len(id)+1)
+		copy(buf, id)
+		ptrs[i] = &buf[0]
+	}
+	result := call(a.obj, &ptrs[0], int32(len(ids)))
+	runtime.KeepAlive(ptrs)
+	return int(result)
+}
+

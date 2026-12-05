@@ -1,0 +1,18 @@
+# Copy to the parent project root and replace the module name and SDK paths.
+schema: 1
+project:
+  mode: embedded
+  parentModule: example.com/trading
+  packageDir: internal/goctp
+output: ./internal/goctp
+backends: [ctp, ctp_dyn, ctp_purego]
+interfaces: [md, trader]
+sdk:
+  source:
+    - ./vendor-sdk/6.7.13/linux-amd64
+    - ./vendor-sdk/6.7.13/macos-universal
+    - ./vendor-sdk/6.7.13/windows-amd64
+  encoding: auto
+  overrides:
+    version: "6.7.13"
+profile: go2ctp

@@ -1,0 +1,11 @@
+schema: 1
+project:
+  mode: standalone
+  module: example.com/trading/goctp
+output: ../out/cgo
+backends: [ctp, ctp_dyn]
+interfaces: [md, trader]
+sdk:
+  source: ../../go2ctp/ctp/lib
+  encoding: auto
+profile: go2ctp

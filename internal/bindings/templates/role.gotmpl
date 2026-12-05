@@ -1,0 +1,55 @@
+package ctp_purego
+import (
+    "sync"
+{{if .HasFactoryString}}"strings"{{end}}
+    "github.com/ebitengine/purego"
+    "{{.Import}}/thost"
+)
+
+type {{.ID}}Object struct { vtable *[{{len .API.Methods}}]uintptr }
+// The address point is the first callable slot; the prefix accommodates ABI
+// metadata. This SPI supports virtual dispatch, not C++ RTTI/dynamic_cast.
+type {{.ID}}SPI struct {
+    vptr *uintptr
+    metadata [2]uintptr
+    methods [{{len .API.Callbacks}}]uintptr
+}
+type {{.Kind}}Api struct {
+    sdkSession[{{.ID}}Object, {{.ID}}SPI]
+    sdkOptions
+    methods {{.ID}}Methods
+    {{template "factoryFields" .}}
+}
+var _ thost.{{.Kind}}Api = (*{{.Kind}}Api)(nil)
+type {{.Kind}}Option func(*{{.Kind}}Api)
+func {{.Kind}}DynamicLibPath(path string) {{.Kind}}Option {return func(a *{{.Kind}}Api){a.dllPath=path}}
+{{template "factoryOptions" .}}
+{{if eq .Kind "Trader"}}
+// Legacy option; current SDKs receive terminal info via RegisterUserSystemInfo.
+func TraderSystemInfo(_ []byte,_ int) TraderOption { return func(*TraderApi){} }
+{{end}}
+
+func Create{{.Kind}}Api(options ...{{.Kind}}Option) thost.{{.Kind}}Api {
+    {{template "factoryInit" .}}
+    a.open(a.sdkOptions,{{.ID}}FactoryName,{{.ID}}VersionName,(*{{.ID}}SPI).initialize,func(factory uintptr)*{{.ID}}Object{
+        var create func({{range $i,$p:=.Factory}}{{if $i}},{{end}}{{.Native}}{{end}})*{{.ID}}Object
+        purego.RegisterFunc(&create,factory)
+        return create({{range $i,$p:=.Factory}}{{if $i}},{{end}}{{if .String}}a.factoryString(a.{{.Field}},{{if .NullDefault}}a.set{{.Option}}{{else}}true{{end}}){{else}}a.{{.Field}}{{end}}{{end}})
+    })
+    a.methods.bind(a.obj.vtable)
+    a.methods.RegisterSpi(a.obj,a.spi)
+    return a
+}
+func(a *{{.Kind}}Api) RegisterSpi(s thost.{{.Kind}}Spi) {
+    if s==nil {receivers.Delete(a.spi)}else{receivers.Store(a.spi,s)}
+}
+// Release on the owner goroutine after outstanding calls have finished.
+func(a *{{.Kind}}Api) Release(){a.close(a.methods.RegisterSpi,a.methods.Release)}
+
+var {{.ID}}CallbacksOnce sync.Once
+var {{.ID}}Callbacks [{{len .API.Callbacks}}]uintptr
+func(s *{{.ID}}SPI) initialize(){
+    {{.ID}}CallbacksOnce.Do(func(){ {{.ID}}Callbacks=make{{.Kind}}Callbacks() })
+    s.methods={{.ID}}Callbacks
+    s.vptr=&s.methods[0]
+}
