@@ -43,3 +43,63 @@ func TestUnsupportedDoesNotDisappear(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestParseNamespaceAndDerivatives(t *testing.T) {
+	data := []byte(`#ifndef SOPT_TYPES_H
+#define SOPT_TYPES_H
+namespace ctp_sopt {
+typedef char TName[80 + 1];
+typedef char TName[81];
+typedef long long TBigVol;
+///TThostFtdcOrderFlagType是一个报单标志类型
+#define THOST_FTDC_SELFTRADE_Avoid '1'
+typedef char TThostFtdcOrderFlagType[21];
+///TThostFtdcOperateType是一个业务操作类型
+typedef char TThostFtdcOperateType;
+#define THOST_FTDC_OP_ADD '1'
+#define THOST_FTDC_OP_DEL '2'
+///TFtdcOffsetTypeType是一个对冲类型类型
+#define THOST_FTDC_OT_OPT '1'
+typedef char TThostFtdcOffsetTypeType;
+}
+using namespace ctp_sopt;
+#endif
+`)
+	rec := []byte(`namespace ctp_sopt {
+struct CRow {
+	TName Name;
+	TBigVol Vol;
+	unsigned int Tgid;
+};
+}
+using namespace ctp_sopt;
+`)
+	m, err := Parse(data, rec, "linux-amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Namespace != "ctp_sopt" {
+		t.Fatalf("namespace = %q, want ctp_sopt", m.Namespace)
+	}
+	if len(m.Types) != 5 {
+		t.Fatalf("got %d types, want 5: %+v", len(m.Types), m.Types)
+	}
+	if m.Types[0].Length != 81 || m.Types[1].Base != "long long" {
+		t.Fatalf("unexpected types: %+v", m.Types[:2])
+	}
+	if len(m.Types[3].Constants) != 2 || m.Types[3].Name != "TThostFtdcOperateType" {
+		t.Fatalf("post-typedef constants not attached to TThostFtdcOperateType: %+v", m.Types[3])
+	}
+	if len(m.Types[4].Constants) != 1 || m.Types[4].Name != "TThostFtdcOffsetTypeType" {
+		t.Fatalf("unexpected constants on TThostFtdcOffsetTypeType: %+v", m.Types[4])
+	}
+	if len(m.Structs) != 1 || m.Structs[0].Fields[2].Type != "unsigned int" {
+		t.Fatalf("unexpected struct: %+v", m.Structs)
+	}
+	if _, err := Parse(data, []byte("struct CRow { TName Name; };"), "linux-amd64"); err == nil {
+		t.Fatal("accepted mismatched namespaces")
+	}
+	if _, err := Parse([]byte("typedef char T[4]; typedef char T[8];"), nil, "linux-amd64"); err == nil {
+		t.Fatal("accepted conflicting duplicate typedef")
+	}
+}

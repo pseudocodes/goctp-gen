@@ -103,6 +103,49 @@ func (r role) goType(typ string, native bool) (string, error) {
 	return "", fmt.Errorf("unsupported ABI type %q", typ)
 }
 
+func isStringListMethod(m header.Method) bool {
+	return matches(m, "int", "char**", "int")
+}
+
+func stringListParamName(m header.Method) string {
+	if len(m.Params) > 0 {
+		name := m.Params[0].Name
+		if name == "ppInstrumentID" {
+			return "instrumentIDs"
+		}
+		if rest, ok := strings.CutPrefix(name, "pp"); ok && len(rest) > 0 {
+			return strings.ToLower(rest[:1]) + rest[1:] + "s"
+		}
+	}
+	return "ids"
+}
+
+func optionalBoolInit(m header.Method) (bool, bool, error) {
+	if m.Name != "Init" || len(m.Params) != 1 || m.Params[0].Default == "" {
+		return false, false, nil
+	}
+	if !matches(m, "void", "bool") {
+		return false, false, fmt.Errorf("%s: invalid optional init parameter", m.Name)
+	}
+	switch m.Params[0].Default {
+	case "false", "0":
+		return false, true, nil
+	case "true", "1":
+		return true, true, nil
+	default:
+		return false, false, fmt.Errorf("%s: unsupported default %q", m.Name, m.Params[0].Default)
+	}
+}
+
+func (r role) HasStringList() bool {
+	for _, m := range r.API.Methods {
+		if isStringListMethod(m) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r role) publicShape() string {
 	var methods []string
 	for kind, group := range map[string][]header.Method{"api": r.API.Methods, "spi": r.API.Callbacks} {
@@ -117,7 +160,8 @@ func (r role) publicShape() string {
 			for _, p := range params {
 				sig += " " + p.Type
 			}
-			if m.Name == "SubscribePrivateTopic" && len(m.Params) == 2 && m.Params[1].Default != "" {
+			if (m.Name == "SubscribePrivateTopic" && len(m.Params) == 2 && m.Params[1].Default != "") ||
+				(m.Name == "Init" && len(m.Params) == 1 && m.Params[0].Default != "") {
 				sig += " variadic"
 			}
 			methods = append(methods, sig)

@@ -22,13 +22,14 @@ var templates embed.FS
 var roleTemplate = template.Must(template.ParseFS(templates, "templates/role.gotmpl", "templates/factory.gotmpl"))
 
 type Generator struct {
-	Backends  []string
-	generated map[string]bool
-	Import    string
-	Version   string
-	variants  map[string][]fileVariant
-	targets   map[string]string // target -> verified symbol constants
-	roles     map[string]string
+	Backends        []string
+	generated       map[string]bool
+	Import          string
+	Version         string
+	needsStringList bool
+	variants        map[string][]fileVariant
+	targets         map[string]string // target -> verified symbol constants
+	roles           map[string]string
 }
 
 func New(importPath string, backends ...string) *Generator {
@@ -65,6 +66,9 @@ func (g *Generator) Add(root string, en sdk.Entry, target, profile string, kinds
 		if err != nil {
 			return fmt.Errorf("%s: %w", filename, err)
 		}
+		if api.Namespace != data.Namespace {
+			return fmt.Errorf("%s: namespace %q disagrees with data headers %q", filename, api.Namespace, data.Namespace)
+		}
 		r, err := newRole(api, g.Import, data)
 		if err != nil {
 			return err
@@ -76,11 +80,17 @@ func (g *Generator) Add(root string, en sdk.Entry, target, profile string, kinds
 			return err
 		}
 		lib := ""
+		libBuild := ""
 		for _, l := range en.Libraries {
 			if l.Role == id {
 				lib = l.Path
+				libBuild = l.Build
 				break
 			}
+		}
+		roleVersion := sdk.ReleaseVersion(libBuild)
+		if roleVersion == "" {
+			roleVersion = en.Version
 		}
 		if !filepath.IsLocal(lib) {
 			return fmt.Errorf("missing or invalid %s library for %s", kind, target)
@@ -104,10 +114,8 @@ func (g *Generator) Add(root string, en sdk.Entry, target, profile string, kinds
 		if err != nil {
 			return fmt.Errorf("%s (%s): %w", lib, target, err)
 		}
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&symbols, "const %sFactoryName = %q\nconst %sVersionName = %q\n", id, f, id, v)
+		fmt.Fprintf(&symbols, "const %sFactoryName = %q\nconst %sVersionName = %q\nconst %sExpectedVersion = %q\n", id, f, id, v, id, roleVersion)
+		g.needsStringList = g.needsStringList || r.HasStringList()
 		libs = append(libs, lib)
 		iface, err := r.interfaceFile()
 		if err != nil {
@@ -128,7 +136,7 @@ func (g *Generator) Add(root string, en sdk.Entry, target, profile string, kinds
 			if backend == "ctp_purego" {
 				generated, err = r.renderPurego()
 			} else {
-				generated, err = r.renderCGO(backend, en.Version, f, v)
+				generated, err = r.renderCGO(backend, roleVersion, f, v)
 			}
 			if err != nil {
 				return fmt.Errorf("%s %s: %w", backend, filename, err)
@@ -255,7 +263,7 @@ func (r role) renderPurego() (map[string][]byte, error) {
 		native = append(native, "*"+id+"Object")
 		args = append(args, "a.obj")
 		for i, p := range m.Params {
-			if p.Type == "char**" && !(kind == "Md" && matches(m, "int", "char**", "int")) {
+			if p.Type == "char**" && !isStringListMethod(m) {
 				return nil, fmt.Errorf("%s: unknown char** length contract", m.Name)
 			}
 			n, e := r.parameterType(m, i, true)
@@ -295,11 +303,11 @@ func (r role) renderPurego() (map[string][]byte, error) {
 			call = loginBufferSetup(m) + call
 		}
 		if len(m.Params) > 0 && m.Params[0].Type == "char**" {
-			if kind != "Md" || !matches(m, "int", "char**", "int") {
+			if !isStringListMethod(m) {
 				return nil, fmt.Errorf("%s: unsupported array/count contract", m.Name)
 			}
 
-			call = "return a.instruments(a.methods." + m.Name + ",instrumentIDs)"
+			call = "return callStringList(a.obj,a.methods." + m.Name + "," + stringListParamName(m) + ")"
 		}
 
 		if m.Name == "SubscribePrivateTopic" && len(m.Params) == 2 && m.Params[1].Default != "" {
@@ -309,6 +317,12 @@ func (r role) renderPurego() (map[string][]byte, error) {
 			}
 
 			call = "seqNo:=int32(" + strconv.FormatInt(defaultSeq, 10) + ");if len(seq)>0{seqNo=int32(seq[0])};a.methods.SubscribePrivateTopic(a.obj," + m.Params[0].Name + ",seqNo)"
+		}
+		if defVal, ok, err := optionalBoolInit(m); err != nil {
+			return nil, err
+		} else if ok {
+			pName := m.Params[0].Name
+			call = fmt.Sprintf("initArg:=%t;if len(%s)>0{initArg=%s[0]};a.methods.%s(a.obj,initArg)", defVal, pName, pName, m.Name)
 		}
 		sig, e := r.publicSignature(m, false)
 		if e != nil {
@@ -381,7 +395,7 @@ func (g *Generator) Files() (map[string][]byte, error) {
 	if len(all) > 0 {
 		groups["sdk"] = all
 	}
-	if _, ok := g.roles["md"]; ok && len(all) > 0 {
+	if g.needsStringList && len(all) > 0 {
 		groups["instruments"] = all
 	}
 	for tmpl, tags := range groups {

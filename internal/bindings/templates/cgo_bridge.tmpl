@@ -1,5 +1,6 @@
 #include "ThostFtdc{{.Kind}}Api.h"
-#include <cstdint>
+{{if .Namespace}}using namespace {{.Namespace}};
+{{end}}#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -53,7 +54,7 @@ extern "C" void* {{.Prefix}}create(uintptr_t handle, const char* path, {{range .
         {{end}}
         bridge->version = version();
         std::string release(bridge->version ? bridge->version : "");
-        if (!release.empty() && release[0] == 'v') release.erase(0, 1);
+        if (!release.empty() && (release[0] == 'v' || release[0] == 'V')) release.erase(0, 1);
         if (release.substr(0, release.find('_')) != "{{.Version}}") {
             *error = strdup(("expected CTP {{.Version}}, got " + release).c_str());
             return nullptr;

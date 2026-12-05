@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+
+	"github.com/pseudocodes/goctp-gen/internal/header"
 )
 
 type Asset struct {
@@ -154,31 +157,66 @@ func stageEntry(c Candidate, stage, encoding, override string) (Entry, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "include"), 0755); err != nil {
 		return en, err
 	}
-	headerDir := filepath.Join(c.Directory, c.Headers)
-	// The current SDK's local include graph is flat; include all vendor header siblings.
-	headers, e := os.ReadDir(headerDir)
-	if e != nil {
-		return en, e
+	var e error
+	headerDirs := c.HeaderDirs
+	if len(headerDirs) == 0 {
+		headerDirs = []string{c.Headers}
 	}
-	for _, d := range headers {
-		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if ext != ".h" && ext != ".hpp" {
-			continue
-		}
-		raw, e := os.ReadFile(filepath.Join(headerDir, d.Name()))
+	primaryNorm := map[string][]byte{}
+	copiedHeaders := map[string]bool{}
+	for idx, hrel := range headerDirs {
+		headerDir := filepath.Join(c.Directory, hrel)
+		// The current SDK's local include graph is flat; include all vendor header siblings.
+		headers, e := os.ReadDir(headerDir)
 		if e != nil {
 			return en, e
 		}
-		norm, enc, e := Normalize(raw, encoding)
-		if e != nil {
-			return en, fmt.Errorf("%s: %w", d.Name(), e)
+		secNorm := map[string][]byte{}
+		secAPIs := map[string][]byte{}
+		for _, d := range headers {
+			ext := strings.ToLower(filepath.Ext(d.Name()))
+			if ext != ".h" && ext != ".hpp" {
+				continue
+			}
+			raw, e := os.ReadFile(filepath.Join(headerDir, d.Name()))
+			if e != nil {
+				return en, e
+			}
+			norm, enc, e := Normalize(raw, encoding)
+			if e != nil {
+				return en, fmt.Errorf("%s: %w", d.Name(), e)
+			}
+			if idx == 0 {
+				primaryNorm[d.Name()] = norm
+			} else {
+				secNorm[d.Name()] = norm
+				if copiedHeaders[d.Name()] {
+					if d.Name() != DataHeader && d.Name() != StructHeader && !bytes.Equal(primaryNorm[d.Name()], norm) {
+						return en, fmt.Errorf("conflicting header %s across split SDK directories", d.Name())
+					}
+					continue
+				}
+				switch d.Name() {
+				case "ThostFtdcMdApi.h":
+					secAPIs["Md"] = norm
+				case "ThostFtdcTraderApi.h":
+					secAPIs["Trader"] = norm
+				}
+			}
+			rel := "include/" + d.Name()
+			if e = os.WriteFile(filepath.Join(dir, rel), norm, 0644); e != nil {
+				return en, e
+			}
+			copiedHeaders[d.Name()] = true
+			en.Headers = append(en.Headers, Asset{rel, Digest(norm), Digest(raw), enc})
 		}
-		rel := "include/" + d.Name()
-		if e = os.WriteFile(filepath.Join(dir, rel), norm, 0644); e != nil {
-			return en, e
+		if idx > 0 && (!bytes.Equal(primaryNorm[DataHeader], secNorm[DataHeader]) || !bytes.Equal(primaryNorm[StructHeader], secNorm[StructHeader])) {
+			if e := verifyMergedHeaders(primaryNorm, secNorm, secAPIs, c.Target, c.Architectures); e != nil {
+				return en, fmt.Errorf("%s: %w", c.ID, e)
+			}
 		}
-		en.Headers = append(en.Headers, Asset{rel, Digest(norm), Digest(raw), enc})
 	}
+	sort.Slice(en.Headers, func(i, j int) bool { return en.Headers[i].Path < en.Headers[j].Path })
 	copied := map[string]bool{}
 	for _, lib := range c.Libraries {
 		src := filepath.Join(c.Directory, lib.Path)
@@ -200,10 +238,13 @@ func stageEntry(c Candidate, stage, encoding, override string) (Entry, error) {
 		en.Libraries = append(en.Libraries, lib)
 	}
 	for _, name := range []string{"error.xml", "error.dtd"} {
-		src := filepath.Join(c.Directory, name)
-		if isFile(src) {
-			if e = copyFile(src, filepath.Join(dir, "lib", name), 0644); e != nil {
-				return en, e
+		for _, sub := range append([]string{"."}, headerDirs...) {
+			src := filepath.Join(c.Directory, sub, name)
+			if isFile(src) {
+				if e = copyFile(src, filepath.Join(dir, "lib", name), 0644); e != nil {
+					return en, e
+				}
+				break
 			}
 		}
 	}
@@ -327,4 +368,110 @@ func Import(candidates []Candidate, output, encoding, version string) (Lock, err
 	}
 	err = os.Rename(lockTmp, filepath.Join(api, "sdk.lock.json"))
 	return l, err
+}
+
+// verifyMergedHeaders ensures that when split role directories (e.g. mdapi/ and
+// traderapi/) carry different DataType/Struct headers, every type and struct
+// reachable from the secondary API header has an identical ABI layout in the
+// primary headers.
+func verifyMergedHeaders(primary, secondary, secAPIs map[string][]byte, targetKey string, arches []string) error {
+	if len(secAPIs) == 0 {
+		return nil
+	}
+	platform, _, _ := strings.Cut(targetKey, "-")
+	for _, arch := range arches {
+		target := platform + "-" + arch
+		pModel, err := header.Parse(primary[DataHeader], primary[StructHeader], target)
+		if err != nil {
+			return fmt.Errorf("parse primary headers (%s): %w", target, err)
+		}
+		sModel, err := header.Parse(secondary[DataHeader], secondary[StructHeader], target)
+		if err != nil {
+			return fmt.Errorf("parse secondary headers (%s): %w", target, err)
+		}
+		if pModel.Namespace != sModel.Namespace {
+			return fmt.Errorf("split SDK namespaces disagree: %q vs %q", pModel.Namespace, sModel.Namespace)
+		}
+		pTypes := map[string]header.Type{}
+		for _, t := range pModel.Types {
+			pTypes[t.Name] = t
+		}
+		sTypes := map[string]header.Type{}
+		for _, t := range sModel.Types {
+			sTypes[t.Name] = t
+		}
+		pStructs := map[string]header.Struct{}
+		for _, s := range pModel.Structs {
+			pStructs[s.Name] = s
+		}
+		sStructs := map[string]header.Struct{}
+		for _, s := range sModel.Structs {
+			sStructs[s.Name] = s
+		}
+		for kind, apiBytes := range secAPIs {
+			secAPI, err := header.ParseAPI(apiBytes, target, kind)
+			if err != nil {
+				return fmt.Errorf("parse secondary %s API (%s): %w", kind, target, err)
+			}
+			if secAPI.Namespace != pModel.Namespace {
+				return fmt.Errorf("split %s API namespace %q disagrees with primary %q", kind, secAPI.Namespace, pModel.Namespace)
+			}
+			builtins := map[string]bool{
+				"void": true, "bool": true, "char": true, "short": true, "int": true,
+				"unsigned int": true, "long long": true, "float": true, "double": true,
+				"CThostFtdc" + kind + "Api": true, "CThostFtdc" + kind + "Spi": true,
+			}
+			checked := map[string]bool{}
+			var checkType func(string) error
+			checkType = func(raw string) error {
+				base := strings.TrimRight(raw, "*")
+				_, inT := sTypes[base]
+				_, inS := sStructs[base]
+				if !builtins[base] && !inT && !inS {
+					base = strings.TrimPrefix(base, "const")
+				}
+				if builtins[base] || checked[base] {
+					return nil
+				}
+				checked[base] = true
+				if st, ok := sTypes[base]; ok {
+					pt, exists := pTypes[base]
+					if !exists || pt.Base != st.Base || pt.Length != st.Length {
+						return fmt.Errorf("split SDK type %s differs between primary and secondary headers", base)
+					}
+					return nil
+				}
+				if ss, ok := sStructs[base]; ok {
+					ps, exists := pStructs[base]
+					if !exists || len(ps.Fields) != len(ss.Fields) {
+						return fmt.Errorf("split SDK struct %s differs between primary and secondary headers", base)
+					}
+					for i, sf := range ss.Fields {
+						pf := ps.Fields[i]
+						if pf.Name != sf.Name || pf.Type != sf.Type {
+							return fmt.Errorf("split SDK struct %s field %d differs: %s %s vs %s %s", base, i, pf.Type, pf.Name, sf.Type, sf.Name)
+						}
+						if err := checkType(sf.Type); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+				return fmt.Errorf("split SDK unresolved type %q", raw)
+			}
+			for _, group := range [][]header.Method{secAPI.Static, secAPI.Methods, secAPI.Callbacks} {
+				for _, m := range group {
+					if err := checkType(m.Result); err != nil {
+						return fmt.Errorf("%s: %w", m.Name, err)
+					}
+					for _, p := range m.Params {
+						if err := checkType(p.Type); err != nil {
+							return fmt.Errorf("%s(%s): %w", m.Name, p.Name, err)
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
 }

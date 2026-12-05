@@ -22,14 +22,14 @@ import (
     "{{.Import}}/thost"
 )
 
-{{if eq .Kind "Md"}}
-func instrumentList(instruments []string)(**C.char,func()){
-    if int64(len(instruments))>1<<31-1{panic("too many CTP instruments")}
-    for _,id:=range instruments{if strings.IndexByte(id,0)>=0{panic("NUL in CTP instrument")}}
-    if len(instruments)==0{return nil,func(){}}
-    items:=make([]*C.char,len(instruments))
-    for i,id:=range instruments{items[i]=C.CString(id)}
-    return &items[0],func(){for _,p:=range items{C.free(unsafe.Pointer(p))}}
+{{if .HasStringList}}
+func {{.ID}}StringList(items []string)(**C.char,func()){
+    if int64(len(items))>1<<31-1{panic("too many CTP string items")}
+    for _,id:=range items{if strings.IndexByte(id,0)>=0{panic("NUL in CTP string item")}}
+    if len(items)==0{return nil,func(){}}
+    ptrs:=make([]*C.char,len(items))
+    for i,id:=range items{ptrs[i]=C.CString(id)}
+    return &ptrs[0],func(){for _,p:=range ptrs{C.free(unsafe.Pointer(p))}}
 }
 {{end}}
 type {{.Kind}}Api struct {

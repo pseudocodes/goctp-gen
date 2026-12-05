@@ -21,7 +21,7 @@ func (r role) publicSignature(m header.Method, callback bool) (string, error) {
 		if callback && p.Type != "int" && p.Type != "bool" && !strings.HasPrefix(typ, "*thost.") {
 			return "", fmt.Errorf("%s: unsupported callback parameter %s", m.Name, p.Type)
 		}
-		if p.Type == "char**" && !(r.Kind == "Md" && matches(m, "int", "char**", "int")) {
+		if p.Type == "char**" && !isStringListMethod(m) {
 			return "", fmt.Errorf("%s: unsupported char** length contract", m.Name)
 		}
 		args = append(args, p.Name+" "+typ)
@@ -35,7 +35,7 @@ func (r role) publicSignature(m header.Method, callback bool) (string, error) {
 		return "", fmt.Errorf("%s: unsupported result %s", m.Name, m.Result)
 	}
 	if len(m.Params) > 0 && m.Params[0].Type == "char**" {
-		args = []string{"instrumentIDs ...string"}
+		args = []string{stringListParamName(m) + " ...string"}
 	}
 	if r.legacyLoginVariadic && r.Kind == "Trader" && m.Name == "ReqUserLogin" && len(m.Params) == 2 {
 		args = append(args, "_ ...any")
@@ -45,6 +45,11 @@ func (r role) publicSignature(m header.Method, callback bool) (string, error) {
 			return "", fmt.Errorf("%s: invalid optional sequence parameter", m.Name)
 		}
 		args[1] = "seq ...int"
+	}
+	if _, ok, e := optionalBoolInit(m); e != nil {
+		return "", e
+	} else if ok {
+		args[0] = m.Params[0].Name + " ...bool"
 	}
 	ret, e := r.goType(m.Result, false)
 	if e != nil {

@@ -38,7 +38,7 @@ func Render(m header.Model, version, profile string) (Output, error) {
 	var data, body, records bytes.Buffer
 	imports := map[string]bool{"bytes": true, "golang.org/x/text/encoding/simplifiedchinese": true}
 	for _, t := range m.Types {
-		gt := map[string]string{"enum": "int32", "char": "byte", "int": "int32", "short": "int16", "double": "float64"}[t.Base]
+		gt := map[string]string{"enum": "int32", "char": "byte", "int": "int32", "short": "int16", "long long": "int64", "double": "float64"}[t.Base]
 		legacyString := compat && (t.Name == "TThostFtdcVirementTradeCodeType" || t.Name == "TThostFtdcFBTTradeCodeEnumType")
 		if legacyString {
 			gt = "string"
@@ -69,7 +69,11 @@ func Render(m header.Model, version, profile string) (Output, error) {
 				}
 				literal = strconv.Quote(literal[1 : len(literal)-1])
 			}
-			fmt.Fprintf(&body, "const %s %s = %s", c.Name, t.Name, literal)
+			constType := t.Name
+			if t.Base == "char" && t.Length > 0 {
+				constType = "byte"
+			}
+			fmt.Fprintf(&body, "const %s %s = %s", c.Name, constType, literal)
 			if c.Doc != "" {
 				fmt.Fprintf(&body, " // %s", c.Doc)
 			}
@@ -83,7 +87,12 @@ func Render(m header.Model, version, profile string) (Output, error) {
 			fmt.Fprintf(&body, "func(s %s) String() string {return BytesToString(s[:])}\nfunc(s %s) GBString() string{return BytesToGBK(s[:])}\n", t.Name, t.Name)
 		case t.Base == "char" && len(cs) > 0:
 			fmt.Fprintf(&body, "func(e %s) String() string {switch e {\n", t.Name)
+			seenCase := map[string]bool{}
 			for _, c := range cs {
+				if seenCase[c.Literal] {
+					continue
+				}
+				seenCase[c.Literal] = true
 				fmt.Fprintf(&body, "case %s: return %q\n", c.Name, c.Name[strings.LastIndex(c.Name, "_")+1:])
 			}
 			fmt.Fprintln(&body, "};return string(e)+\"值未定义\"}")
@@ -127,7 +136,11 @@ func BytesToString(bs []byte) string {return string(bytes.Split(bs,[]byte("\x00"
 				continue
 			}
 			comment(&records, f.Doc)
-			fmt.Fprintln(&records, n, f.Type)
+			ft := f.Type
+			if ft == "unsigned int" {
+				ft = "uint32"
+			}
+			fmt.Fprintln(&records, n, ft)
 			o.Fields++
 		}
 		fmt.Fprintln(&records, "}")

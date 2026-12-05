@@ -1,0 +1,13 @@
+schema: 1
+project:
+  mode: standalone
+  module: example.com/trading/goctp-mini
+output: ../out/ctp-mini
+backends: [ctp, ctp_dyn, ctp_purego]
+interfaces: [md, trader]
+sdk:
+  source:
+    - ../ctp-api/CTPMini_V1.7.7_linux64_api_20260717
+    - ../ctp-api/CTPMini_V1.7.7_win_api_20260717
+  encoding: auto
+profile: sdk

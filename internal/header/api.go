@@ -15,6 +15,7 @@ type Method struct {
 	Params            []Parameter
 }
 type API struct {
+	Namespace                  string
 	Kind                       string
 	Static, Methods, Callbacks []Method
 }
@@ -25,18 +26,24 @@ func ParseAPI(b []byte, target, kind string) (API, error) {
 	if err != nil {
 		return api, err
 	}
+	ns, err := p.enterNamespace()
+	if err != nil {
+		return api, err
+	}
+	api.Namespace = ns
 	apiClass := "CThostFtdc" + kind + "Api"
 	spiClass := "CThostFtdc" + kind + "Spi"
 	seen := map[string]bool{}
-	for p.peek() != "" {
+	for p.peek() != "" && (ns == "" || p.peek() != "}") {
 		p.comments()
-		if p.peek() == "" {
+		if p.peek() == "" || (ns != "" && p.peek() == "}") {
 			break
 		}
 		if err = p.expect("class"); err != nil {
 			return api, err
 		}
-		if p.peek() == strings.ToUpper(kind)+"_API_EXPORT" {
+		upper := strings.ToUpper(kind)
+		if p.peek() == upper+"_API_EXPORT" || p.peek() == upper+"_API_DLL_EXPORT" {
 			p.pop()
 		}
 		class, err := p.name()
@@ -107,6 +114,9 @@ func ParseAPI(b []byte, target, kind string) (API, error) {
 		if err = p.expect(";"); err != nil {
 			return api, err
 		}
+	}
+	if err = p.exitNamespace(ns); err != nil {
+		return api, err
 	}
 	if !seen[apiClass] || !seen[spiClass] {
 		return api, fmt.Errorf("missing %s or %s declaration", apiClass, spiClass)

@@ -191,8 +191,10 @@ func preprocess(tokens []token, target string) ([]token, error) {
 				if strings.HasPrefix(parts[1], "THOST_FTDC_") {
 					t.text = "#define " + arg
 					out = append(out, t)
-				} else if (parts[1] == "MD_API_EXPORT" || parts[1] == "TRADER_API_EXPORT") && (defs[parts[1]] == "__declspec(dllimport)" || defs[parts[1]] == "__declspec(dllexport)") {
+				} else if isExportMacro(parts[1], defs[parts[1]]) {
 					// Handled as a class visibility attribute.
+				} else if strings.HasPrefix(parts[1], "QRY_ERROR_") && isInt32Literal(defs[parts[1]]) {
+					// API header integer query error constant.
 				} else if len(parts) > 2 {
 					return nil, errAt("unsupported object macro")
 				}
@@ -213,4 +215,19 @@ func preprocess(tokens []token, target string) ([]token, error) {
 		return nil, fmt.Errorf("unterminated conditional")
 	}
 	return out, nil
+}
+
+func isExportMacro(name, val string) bool {
+	switch name {
+	case "MD_API_EXPORT", "TRADER_API_EXPORT", "MD_API_DLL_EXPORT", "TRADER_API_DLL_EXPORT":
+	default:
+		return false
+	}
+	compact := strings.Join(strings.Fields(val), "")
+	return compact == "__declspec(dllimport)" || compact == "__declspec(dllexport)" || compact == `__attribute__((visibility("default")))`
+}
+
+func isInt32Literal(val string) bool {
+	_, err := strconv.ParseInt(strings.TrimSpace(val), 0, 32)
+	return err == nil
 }

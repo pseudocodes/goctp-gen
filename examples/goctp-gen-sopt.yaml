@@ -1,0 +1,13 @@
+schema: 1
+project:
+  mode: standalone
+  module: example.com/trading/goctp-sopt
+output: ../out/ctp-sopt
+backends: [ctp, ctp_dyn, ctp_purego]
+interfaces: [md, trader]
+sdk:
+  source:
+    - ../ctp-api/v3.7.5_P2_CP_20260625_api_traderapi_linux64_se
+    - ../ctp-api/20260625_traderapi64_windows_se
+  encoding: auto
+profile: sdk

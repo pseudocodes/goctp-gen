@@ -6,10 +6,13 @@ import (
 	"debug/macho"
 	"debug/pe"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
+
+var errUnsupported32Bit = errors.New("32-bit shared library ignored")
 
 type image struct {
 	os      string
@@ -49,6 +52,9 @@ func machExports(f *macho.File) ([]string, error) {
 func inspectImage(raw []byte) (image, error) {
 	r := bytes.NewReader(raw)
 	if f, e := elf.NewFile(r); e == nil {
+		if f.Class == elf.ELFCLASS32 && f.Type == elf.ET_DYN {
+			return image{}, errUnsupported32Bit
+		}
 		arch := map[elf.Machine]string{elf.EM_X86_64: "amd64", elf.EM_AARCH64: "arm64"}[f.Machine]
 		if arch != "" && f.Class == elf.ELFCLASS64 && f.Type == elf.ET_DYN && (f.OSABI == elf.ELFOSABI_NONE || f.OSABI == elf.ELFOSABI_LINUX) {
 			if f.OSABI == elf.ELFOSABI_NONE {
@@ -100,13 +106,23 @@ func inspectImage(raw []byte) (image, error) {
 		}
 		return result, nil
 	}
-	if f, e := macho.NewFile(r); e == nil && cpu[f.Cpu] != "" && f.Type == macho.TypeDylib {
-		names, e := machExports(f)
-		return image{"darwin", []string{cpu[f.Cpu]}, roles(names), map[string][]string{cpu[f.Cpu]: names}}, e
+	if f, e := macho.NewFile(r); e == nil && f.Type == macho.TypeDylib {
+		if f.Cpu == macho.Cpu386 {
+			return image{}, errUnsupported32Bit
+		}
+		if cpu[f.Cpu] != "" {
+			names, e := machExports(f)
+			return image{"darwin", []string{cpu[f.Cpu]}, roles(names), map[string][]string{cpu[f.Cpu]: names}}, e
+		}
 	}
-	if f, e := pe.NewFile(r); e == nil && f.Machine == pe.IMAGE_FILE_MACHINE_AMD64 && f.Characteristics&pe.IMAGE_FILE_DLL != 0 {
-		names, e := peExports(f, raw)
-		return image{"windows", []string{"amd64"}, roles(names), map[string][]string{"amd64": names}}, e
+	if f, e := pe.NewFile(r); e == nil && f.Characteristics&pe.IMAGE_FILE_DLL != 0 {
+		if f.Machine == pe.IMAGE_FILE_MACHINE_I386 {
+			return image{}, errUnsupported32Bit
+		}
+		if f.Machine == pe.IMAGE_FILE_MACHINE_AMD64 {
+			names, e := peExports(f, raw)
+			return image{"windows", []string{"amd64"}, roles(names), map[string][]string{"amd64": names}}, e
+		}
 	}
 	return image{}, fmt.Errorf("unsupported native shared-library format or architecture")
 }

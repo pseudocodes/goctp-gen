@@ -22,6 +22,7 @@ var factoryTypes = map[string]factoryType{
 	"bool":       {"bool", "bool", "bool", "b", "_N"},
 	"short":      {"int16", "int16", "short", "s", "F"},
 	"int":        {"int32", "int32", "int", "i", "H"},
+	"long long":  {"int64", "int64", "long long", "x", "_J"},
 	"float":      {"float32", "float32", "float", "f", "M"},
 	"double":     {"float64", "float64", "double", "d", "N"},
 	"constchar*": {"string", "*byte", "const char*", "PKc", "PEBD"},
@@ -106,10 +107,12 @@ func factoryDefault(typ, lit string) (string, bool, error) {
 		case "0", "false":
 			return "false", false, nil
 		}
-	case "int", "short":
+	case "int", "short", "long long":
 		bits := 32
 		if typ == "short" {
 			bits = 16
+		} else if typ == "long long" {
+			bits = 64
 		}
 		if n, e := strconv.ParseInt(lit, 0, bits); e == nil {
 			return strconv.FormatInt(n, 10), false, nil
@@ -169,19 +172,33 @@ func matchMSVC(encoded string, params []factoryParam) bool {
 
 func (r role) symbols(target string, exports []string) (string, string, error) {
 	class := "CThostFtdc" + r.Kind + "Api"
-	prefix := fmt.Sprintf("_ZN%d%s", len(class), class)
+	ns := r.API.Namespace
+	nsPrefix := ""
+	if ns != "" {
+		nsPrefix = fmt.Sprintf("%d%s", len(ns), ns)
+	}
+	prefix := fmt.Sprintf("_ZN%s%d%s", nsPrefix, len(class), class)
 	version := prefix + "13GetApiVersionEv"
 	factoryPrefix := fmt.Sprintf("%s%d%sE", prefix, len(r.factory.Name), r.factory.Name)
 	var args strings.Builder
 	windows := strings.HasPrefix(target, "windows-")
 	if windows {
-		version = "?GetApiVersion@" + class + "@@SAPEBDXZ"
-		factoryPrefix = "?" + r.factory.Name + "@" + class + "@@SAPEAV1@"
+		if ns != "" {
+			version = "?GetApiVersion@" + class + "@" + ns + "@@SAPEBDXZ"
+			factoryPrefix = "?" + r.factory.Name + "@" + class + "@" + ns + "@@SAPEAV12@"
+		} else {
+			version = "?GetApiVersion@" + class + "@@SAPEBDXZ"
+			factoryPrefix = "?" + r.factory.Name + "@" + class + "@@SAPEAV1@"
+		}
 	} else {
 		usedString := false
+		strSub := "S1_"
+		if ns != "" {
+			strSub = "S2_"
+		}
 		for _, a := range r.Factory {
 			if a.String && usedString {
-				args.WriteString("S1_")
+				args.WriteString(strSub)
 			} else {
 				args.WriteString(a.Itanium)
 			}

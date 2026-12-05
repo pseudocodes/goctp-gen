@@ -221,7 +221,7 @@ func snapshot(id Identity, files map[string][]byte) Snapshot {
 // identity. Array typedefs decay in parameter position; pointers to arrays do not.
 func resolver(m header.Model) func(string, bool) (string, bool) {
 	names := map[string]string{}
-	for _, n := range []string{"int", "bool", "void", "char", "double", "short", "CThostFtdcMdApi", "CThostFtdcMdSpi", "CThostFtdcTraderApi", "CThostFtdcTraderSpi"} {
+	for _, n := range []string{"int", "unsigned int", "bool", "void", "char", "double", "short", "long long", "CThostFtdcMdApi", "CThostFtdcMdSpi", "CThostFtdcTraderApi", "CThostFtdcTraderSpi"} {
 		names[n] = n
 	}
 	lengths := map[string]int{}
@@ -267,8 +267,8 @@ func align(n, a int64) (int64, error) {
 // All supported 64-bit targets have these widths for the scalar subset that
 // header.Parse accepts. Unmodelled pack pragmas and types fail in the parser.
 func layouts(m header.Model) ([]DataType, []Record, error) {
-	builtin := map[string]int64{"char": 1, "short": 2, "int": 4, "enum": 4, "double": 8}
-	sizes := map[string]Layout{}
+	builtin := map[string]int64{"char": 1, "short": 2, "int": 4, "enum": 4, "long long": 8, "double": 8}
+	sizes := map[string]Layout{"unsigned int": {Size: 4, Align: 4}}
 	var types []DataType
 	var records []Record
 	for _, t := range m.Types {

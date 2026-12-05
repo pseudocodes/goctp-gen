@@ -62,11 +62,12 @@ func cgoFlags(backend, target, root string, libraries []string) ([]byte, error) 
 }
 
 type bridgeCode struct {
-	Factory                                                                           []factoryParam
-	Kind, Import, Backend, Prefix, FactoryName, FactorySymbol, VersionSymbol, Version string
-	Dynamic                                                                           bool
-	Fens                                                                              bool
-	CallbackDecls, Overrides, Calls, Prototypes, GoCalls, GoCallbacks, Base           strings.Builder
+	Factory                                                                                       []factoryParam
+	Kind, ID, Namespace, Import, Backend, Prefix, FactoryName, FactorySymbol, VersionSymbol, Version string
+	Dynamic                                                                                       bool
+	Fens                                                                                          bool
+	HasStringList                                                                                 bool
+	CallbackDecls, Overrides, Calls, Prototypes, GoCalls, GoCallbacks, Base                       strings.Builder
 }
 
 // The bridge's C ABI uses fixed C scalars and opaque pointers to SDK records.
@@ -103,7 +104,7 @@ func goCType(t string) string {
 func (r role) renderCGO(backend, version, factorySymbol, versionSymbol string) (map[string][]byte, error) {
 	hash := sha256.Sum256([]byte(r.Import + "/" + backend))
 
-	code := &bridgeCode{Kind: r.Kind, Import: r.Import, Backend: backend, Dynamic: backend == "ctp_dyn",
+	code := &bridgeCode{Kind: r.Kind, ID: r.ID, Namespace: r.API.Namespace, Import: r.Import, Backend: backend, Dynamic: backend == "ctp_dyn", HasStringList: r.HasStringList(),
 		Prefix: fmt.Sprintf("goctp_gen_%x_%s_", hash[:8], r.ID), FactoryName: r.factory.Name, FactorySymbol: factorySymbol, VersionSymbol: versionSymbol, Version: version, Factory: r.Factory}
 	for _, m := range r.API.Methods {
 		if m.Name == "RegisterFensUserInfo" {
@@ -183,6 +184,10 @@ func (r role) cgoMethod(code *bridgeCode, m header.Method) error {
 	goArgs := []string{"a.native"}
 	var cppArgs, setup, cppSetup []string
 	withInfo := extendedLogin(r.Kind, m)
+	optInitDef, isOptInit, err := optionalBoolInit(m)
+	if err != nil {
+		return err
+	}
 	for i, p := range m.Params {
 		n, t := p.Name, p.Type
 		if withInfo && i == 2 {
@@ -204,8 +209,11 @@ func (r role) cgoMethod(code *bridgeCode, m header.Method) error {
 			goArg = "C.int(" + n + ")"
 			cppArg = "static_cast<THOST_TE_RESUME_TYPE>(" + n + ")"
 		case "bool":
-
-			setup = append(setup, "var native_"+n+" C.uint8_t; if "+n+"{native_"+n+"=1}")
+			if isOptInit && i == 0 {
+				setup = append(setup, fmt.Sprintf("initArg:=%t;if len(%s)>0{initArg=%s[0]};var native_%s C.uint8_t; if initArg{native_%s=1}", optInitDef, n, n, n, n))
+			} else {
+				setup = append(setup, "var native_"+n+" C.uint8_t; if "+n+"{native_"+n+"=1}")
+			}
 			goArg = "native_" + n
 		case "char*", "constchar*":
 			setup = append(setup, "native_"+n+":=C.CString("+n+");defer C.free(unsafe.Pointer(native_"+n+"))")
@@ -215,10 +223,11 @@ func (r role) cgoMethod(code *bridgeCode, m header.Method) error {
 				cppArg = "&s->addresses.back()[0]"
 			}
 		case "char**":
-			if i != 0 || !matches(m, "int", "char**", "int") {
+			if i != 0 || !isStringListMethod(m) {
 				return fmt.Errorf("unsupported char array in %s", m.Name)
 			}
-			setup = append(setup, "ids,free:=instrumentList(instrumentIDs);defer free()")
+			listParam := stringListParamName(m)
+			setup = append(setup, fmt.Sprintf("ids,free:=%sStringList(%s);defer free()", r.ID, listParam))
 			goArg = "ids"
 		default:
 			goArg = "unsafe.Pointer(" + n + ")"
@@ -230,7 +239,7 @@ func (r role) cgoMethod(code *bridgeCode, m header.Method) error {
 		}
 		native = append(native, bridgeType+" "+n)
 		if p.Type == "int" && i == 1 && m.Params[0].Type == "char**" {
-			goArg = "C.int(len(instrumentIDs))"
+			goArg = "C.int(len(" + stringListParamName(m) + "))"
 		}
 
 		goArgs = append(goArgs, goArg)

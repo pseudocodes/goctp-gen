@@ -87,3 +87,86 @@ func TestFactoryInvalidOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestNamespacedSymbolsAndMiniTraderBindings(t *testing.T) {
+	soptH := `namespace ctp_sopt {
+class CThostFtdcMdSpi { public: virtual void OnPing(int note) {}; };
+class CThostFtdcMdApi {
+public:
+	static CThostFtdcMdApi *CreateFtdcMdApi(const char *pszFlowPath = "", const bool bIsUsingUdp = false, const bool bIsMulticast = false);
+	static const char *GetApiVersion();
+	virtual void Release() = 0;
+	virtual void RegisterSpi(CThostFtdcMdSpi *pSpi) = 0;
+};
+}`
+	a, err := header.ParseAPI([]byte(soptH), "linux-amd64", "Md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := newRole(a, "example.org/sopt", header.Model{Namespace: "ctp_sopt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linF := "_ZN8ctp_sopt15CThostFtdcMdApi15CreateFtdcMdApiEPKcbb"
+	linV := "_ZN8ctp_sopt15CThostFtdcMdApi13GetApiVersionEv"
+	if gotF, gotV, err := r.symbols("linux-amd64", []string{linV, linF}); err != nil || gotF != linF || gotV != linV {
+		t.Fatalf("linux symbols: got (%q, %q, %v)", gotF, gotV, err)
+	}
+	winF := "?CreateFtdcMdApi@CThostFtdcMdApi@ctp_sopt@@SAPEAV12@PEBD_N1@Z"
+	winV := "?GetApiVersion@CThostFtdcMdApi@ctp_sopt@@SAPEBDXZ"
+	if gotF, gotV, err := r.symbols("windows-amd64", []string{winV, winF}); err != nil || gotF != winF || gotV != winV {
+		t.Fatalf("windows symbols: got (%q, %q, %v)", gotF, gotV, err)
+	}
+	cgoFiles, err := r.renderCGO("ctp", "3.7.5", linF, linV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cgoFiles["ctp/md_bridge.cc"]), "using namespace ctp_sopt;") {
+		t.Fatal("missing using namespace in cgo bridge")
+	}
+
+	miniH := `class CThostFtdcTraderSpi { public: virtual void OnFrontConnected() {}; };
+class TRADER_API_DLL_EXPORT CThostFtdcTraderApi {
+public:
+	static CThostFtdcTraderApi *CreateFtdcTraderApi(const char *pszFlowPath = "");
+	static const char *GetApiVersion();
+	virtual void Release() = 0;
+	virtual void Init(bool bContinuous = false) = 0;
+	virtual void RegisterSpi(CThostFtdcTraderSpi *pSpi) = 0;
+	virtual int SubscribeFlowCtrlWarning(char *ppTraderID[], int nCount) = 0;
+};`
+	ta, err := header.ParseAPI([]byte(miniH), "linux-amd64", "Trader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := newRole(ta, "example.org/mini", header.Model{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface, err := tr.interfaceFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Init(bContinuous ...bool)", "SubscribeFlowCtrlWarning(traderIDs ...string) int"} {
+		if !strings.Contains(string(iface), want) {
+			t.Fatalf("interface missing %q:\n%s", want, iface)
+		}
+	}
+	pg, err := tr.renderPurego()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pg["ctp_purego/trader_bindings.go"]), "callStringList(a.obj, a.methods.SubscribeFlowCtrlWarning, traderIDs)") {
+		t.Fatalf("purego missing trader callStringList:\n%s", pg["ctp_purego/trader_bindings.go"])
+	}
+	for _, pkg := range []string{"ctp", "ctp_dyn"} {
+		files, err := tr.renderCGO(pkg, "1.7.7", "f", "v")
+		if err != nil {
+			t.Fatal(err)
+		}
+		goSrc := string(files[pkg+"/traderapi.go"])
+		if !strings.Contains(goSrc, "func traderStringList(") || !strings.Contains(goSrc, "Init(bContinuous ...bool)") {
+			t.Fatalf("%s missing traderStringList or optional Init:\n%s", pkg, goSrc)
+		}
+	}
+}

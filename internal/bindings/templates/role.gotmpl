@@ -31,7 +31,7 @@ func TraderSystemInfo(_ []byte,_ int) TraderOption { return func(*TraderApi){} }
 
 func Create{{.Kind}}Api(options ...{{.Kind}}Option) thost.{{.Kind}}Api {
     {{template "factoryInit" .}}
-    a.open(a.sdkOptions,{{.ID}}FactoryName,{{.ID}}VersionName,(*{{.ID}}SPI).initialize,func(factory uintptr)*{{.ID}}Object{
+    a.open(a.sdkOptions,{{.ID}}FactoryName,{{.ID}}VersionName,{{.ID}}ExpectedVersion,(*{{.ID}}SPI).initialize,func(factory uintptr)*{{.ID}}Object{
         var create func({{range $i,$p:=.Factory}}{{if $i}},{{end}}{{.Native}}{{end}})*{{.ID}}Object
         purego.RegisterFunc(&create,factory)
         return create({{range $i,$p:=.Factory}}{{if $i}},{{end}}{{if .String}}a.factoryString(a.{{.Field}},{{if .NullDefault}}a.set{{.Option}}{{else}}true{{end}}){{else}}a.{{.Field}}{{end}}{{end}})

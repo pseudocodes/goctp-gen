@@ -56,7 +56,7 @@ func(s *sdkSession[O,S]) freeArguments(){
     s.freeStrings=nil
 }
 
-func (s *sdkSession[O, S]) open(opts sdkOptions, factoryName, versionName string, initialize func(*S), create func(uintptr) *O) {
+func (s *sdkSession[O, S]) open(opts sdkOptions, factoryName, versionName, expectedVersion string, initialize func(*S), create func(uintptr) *O) {
 	if opts.dllPath == "" {
 		panic("ctp_purego: SDK library path is required (MdDynamicLibPath or TraderDynamicLibPath)")
 	}
@@ -88,9 +88,9 @@ func (s *sdkSession[O, S]) open(opts sdkOptions, factoryName, versionName string
 	var version func() string
 	purego.RegisterFunc(&version, lookup(versionName))
 	s.version = version()
-	release, _, _ := strings.Cut(strings.TrimPrefix(s.version, "v"), "_")
-	if release != sdkVersion {
-		panic(fmt.Errorf("ctp_purego: unsupported SDK %q (want %s)", s.version, sdkVersion))
+	release, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(s.version, "v"), "V"), "_")
+	if release != expectedVersion {
+		panic(fmt.Errorf("ctp_purego: unsupported SDK %q (want %s)", s.version, expectedVersion))
 	}
 	factory := lookup(factoryName)
 	opts.prepareFlowPath()
